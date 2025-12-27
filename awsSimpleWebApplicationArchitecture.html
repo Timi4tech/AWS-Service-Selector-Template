@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bubble Performance Monitor - Vanilla JS</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { margin: 0; }
+    .hover-scale:hover { transform: scale(1.01); transition: transform 0.2s; }
+  </style>
+</head>
+<body class="min-h-screen bg-gradient-to-br from-slate-900 via-purple-900 to-slate-900 text-white">
+
+<div id="monitor-container" class="p-6">
+  <div class="max-w-7xl mx-auto">
+
+    <!-- Header -->
+    <div class="bg-white/10 backdrop-blur-lg rounded-2xl p-6 mb-6 border border-white/20">
+      <div class="flex items-center justify-between mb-4">
+        <div class="flex items-center gap-3">
+          <!-- Activity Icon SVG -->
+          <svg class="w-8 h-8 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path>
+          </svg>
+          <h1 class="text-3xl font-bold">Bubble Performance Monitor</h1>
+        </div>
+        <button id="toggle-btn" class="px-6 py-3 rounded-xl font-semibold transition-all hover:scale-105 bg-green-500 hover:bg-green-600">
+          Start Monitoring
+        </button>
+      </div>
+
+      <!-- Stats Grid -->
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div class="bg-white/5 rounded-xl p-4 border border-white/10">
+          <div class="text-purple-400 text-sm mb-1">API Calls</div>
+          <div id="stat-api" class="text-3xl font-bold">0</div>
+        </div>
+        <div class="bg-white/5 rounded-xl p-4 border border-white/10">
+          <div class="text-red-400 text-sm mb-1">Errors</div>
+          <div id="stat-errors" class="text-3xl font-bold">0</div>
+        </div>
+        <div class="bg-white/5 rounded-xl p-4 border border-white/10">
+          <div class="text-yellow-400 text-sm mb-1">Slow Requests</div>
+          <div id="stat-slow" class="text-3xl font-bold">0</div>
+        </div>
+        <div class="bg-white/5 rounded-xl p-4 border border-white/10">
+          <div class="text-blue-400 text-sm mb-1">Large Payloads</div>
+          <div id="stat-large" class="text-3xl font-bold">0</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Issues List -->
+    <div class="bg-white/10 backdrop-blur-lg rounded-2xl p-6 border border-white/20">
+      <div class="flex items-center justify-between mb-6">
+        <h2 class="text-2xl font-bold flex items-center gap-2">
+          <!-- AlertTriangle SVG -->
+          <svg class="w-6 h-6 text-yellow-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L12 5l-8.668 9c-.77 1.333.192 3 1.732 3z"></path>
+          </svg>
+          Issues Detected (<span id="issues-count">0</span>)
+        </h2>
+        <button id="clear-all" class="px-4 py-2 bg-white/10 hover:bg-white/20 rounded-lg hidden">Clear All</button>
+      </div>
+
+      <div id="no-issues" class="text-center py-12">
+        <!-- CheckCircle SVG -->
+        <svg class="w-16 h-16 text-green-400 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+        </svg>
+        <p class="text-white/70 text-lg">Start monitoring to detect issues</p>
+      </div>
+
+      <div id="issues-list" class="space-y-4"></div>
+    </div>
+
+    <div class="mt-6 text-center text-white/50 text-sm">
+      <p>Monitoring: API Calls • Frontend Performance • Workflow Side-Effects • Errors • Timing Patterns • Payload Sizes</p>
+    </div>
+  </div>
+</div>
+
+<script>
+  // State
+  let monitoring = false;
+  let issues = [];
+  let stats = { apiCalls: 0, errors: 0, slowRequests: 0, largePayloads: 0 };
+  let apiMetrics = [];
+  let originals = {};
+
+  // DOM Elements
+  const toggleBtn = document.getElementById('toggle-btn');
+  const clearAllBtn = document.getElementById('clear-all');
+  const issuesList = document.getElementById('issues-list');
+  const noIssues = document.getElementById('no-issues');
+  const issuesCount = document.getElementById('issues-count');
+
+  // Update Stats Display
+  function updateStats() {
+    document.getElementById('stat-api').textContent = stats.apiCalls;
+    document.getElementById('stat-errors').textContent = stats.errors;
+    document.getElementById('stat-slow').textContent = stats.slowRequests;
+    document.getElementById('stat-large').textContent = stats.largePayloads;
+  }
+
+  // Update Issues Count and Clear Button
+  function updateIssuesUI() {
+    issuesCount.textContent = issues.length;
+    clearAllBtn.classList.toggle('hidden', issues.length === 0);
+    noIssues.style.display = issues.length === 0 ? 'block' : 'none';
+  }
+
+  // Truncate URL
+  function truncateUrl(url) {
+    if (typeof url !== 'string') return 'unknown';
+    const clean = url.replace(/^https?:\/\//, '');
+    return clean.length > 60 ? clean.substring(0, 57) + '...' : clean;
+  }
+
+  // Get Severity Classes
+  function getSeverityClass(severity) {
+    const classes = {
+      high: 'text-red-600 bg-red-50 border-red-200',
+      medium: 'text-yellow-600 bg-yellow-50 border-yellow-200',
+      low: 'text-blue-600 bg-blue-50 border-blue-200'
+    };
+    return classes[severity] || 'text-gray-600 bg-gray-50 border-gray-200';
+  }
+
+  // SVG Icons
+  const icons = {
+    error: `<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" stroke-width="2"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01"/></svg>`,
+    performance: `<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>`,
+    payload: `<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4v10"/></svg>`,
+    pattern: `<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>`,
+    default: `<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>`
+  };
+
+  // Add Issue to List
+  function addIssue(issue) {
+    const div = document.createElement('div');
+    div.className = `rounded-xl p-5 border-2 ${getSeverityClass(issue.severity)} backdrop-blur-sm hover-scale`;
+    div.innerHTML = `
+      <div class="flex items-start justify-between mb-3">
+        <div class="flex items-center gap-3">
+          ${icons[issue.type] || icons.default}
+          <div>
+            <h3 class="font-bold text-lg">${issue.title}</h3>
+            <p class="text-sm opacity-70">${issue.timestamp}</p>
+          </div>
+        </div>
+        <button class="dismiss-btn opacity-50 hover:opacity-100">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <p class="mb-3 font-medium">${issue.description}</p>
+      <div class="bg-white/20 rounded-lg p-3">
+        <p class="text-sm font-semibold mb-1">💡 Suggestion:</p>
+        <p class="text-sm">${issue.suggestion}</p>
+      </div>
+    `;
+
+    div.querySelector('.dismiss-btn').onclick = () => {
+      div.remove();
+      issues = issues.filter(i => i.id !== issue.id);
+      updateIssuesUI();
+    };
+
+    issuesList.prepend(div);
+    issues.unshift(issue);
+    if (issues.length > 50) issues.pop();
+    updateIssuesUI();
+  }
+
+  // Clear All
+  clearAllBtn.onclick = () => {
+    issues = [];
+    stats = { apiCalls: 0, errors: 0, slowRequests: 0, largePayloads: 0 };
+    issuesList.innerHTML = '';
+    updateStats();
+    updateIssuesUI();
+    noIssues.querySelector('p').textContent = 'Start monitoring to detect issues';
+  };
+
+  // Start Monitoring
+  function startMonitoring() {
+    originals.fetch = window.fetch;
+    originals.xhrOpen = XMLHttpRequest.prototype.open;
+    originals.consoleError = console.error;
+
+    // Patch fetch
+    window.fetch = async function(...args) {
+      const start = performance.now();
+      let url = args[0]?.toString() || 'unknown';
+      try {
+        const res = await originals.fetch.apply(this, args);
+        const duration = performance.now() - start;
+        let bodySize = 0;
+        try {
+          const cloned = res.clone();
+          const text = await cloned.text();
+          bodySize = new Blob([text]).size;
+        } catch {}
+        analyzeRequest(url, duration, res.status, bodySize, 'fetch');
+        return res;
+      } catch (err) {
+        analyzeRequest(url, performance.now() - start, 0, 0, 'fetch', err);
+        throw err;
+      }
+    };
+
+    // Patch XHR
+    XMLHttpRequest.prototype.open = function(method, url) {
+      this._start = performance.now();
+      this._url = url;
+      this.addEventListener('loadend', function() {
+        const duration = performance.now() - this._start;
+        const bodySize = this.responseText ? new Blob([this.responseText]).size : 0;
+        analyzeRequest(this._url, duration, this.status, bodySize, 'xhr');
+      });
+      return originals.xhrOpen.apply(this, arguments);
+    };
+
+    // Console & unhandled errors
+    console.error = (...args) => {
+      captureError('Console Error', args.join(' '));
+      originals.consoleError(...args);
+    };
+    window.addEventListener('error', e => captureError('Runtime Error', e.message || 'Unknown'));
+    window.addEventListener('unhandledrejection', e => captureError('Unhandled Rejection', e.reason || 'Unknown'));
+
+    // Performance observer
+    if ('PerformanceObserver' in window) {
+      const observer = new PerformanceObserver(list => {
+        for (const entry of list.getEntries()) {
+          if (entry.entryType === 'measure' && entry.duration > 1000) {
+            addIssue({
+              id: Date.now() + Math.random(),
+              type: 'performance',
+              severity: 'low',
+              title: 'Slow Frontend Operation',
+              description: `Operation "${entry.name}" took ${(entry.duration / 1000).toFixed(2)}s`,
+              suggestion: 'Optimize repeating groups, conditionals, or use pause workflow.',
+              timestamp: new Date().toLocaleTimeString()
+            });
+          }
+        }
+      });
+      observer.observe({ entryTypes: ['measure'] });
+      originals.perfObserver = observer;
+    }
+  }
+
+  // Stop Monitoring
+  function stopMonitoring() {
+    if (originals.fetch) window.fetch = originals.fetch;
+    if (originals.xhrOpen) XMLHttpRequest.prototype.open = originals.xhrOpen;
+    if (originals.consoleError) console.error = originals.consoleError;
+    window.removeEventListener('error', originals.errorHandler);
+    window.removeEventListener('unhandledrejection', originals.rejectionHandler);
+    if (originals.perfObserver) originals.perfObserver.disconnect();
+  }
+
+  // Analyze Request
+  function analyzeRequest(url, duration, status, bodySize, type, error = null) {
+    stats.apiCalls++;
+    updateStats();
+
+    const newIssues = [];
+
+    if (error || status >= 400) {
+      newIssues.push({
+        id: Date.now() + Math.random(),
+        type: 'error',
+        severity: 'high',
+        title: error ? 'API Call Failed' : `HTTP ${status} Error`,
+        description: `${type.toUpperCase()} to ${truncateUrl(url)} ${error ? 'failed' : 'error status'}`,
+        suggestion: error ? 'Check network and parameters.' : 'Check auth or server.',
+        timestamp: new Date().toLocaleTimeString()
+      });
+      stats.errors++;
+    }
+
+    if (duration > 3000) {
+      newIssues.push({
+        id: Date.now() + Math.random(),
+        type: 'performance',
+        severity: 'medium',
+        title: 'Slow API Response',
+        description: `Request took ${(duration / 1000).toFixed(2)}s`,
+        suggestion: 'Add loading, cache, paginate.',
+        timestamp: new Date().toLocaleTimeString()
+      });
+      stats.slowRequests++;
+    }
+
+    if (bodySize > 1024 * 1024) {
+      newIssues.push({
+        id: Date.now() + Math.random(),
+        type: 'payload',
+        severity: 'medium',
+        title: 'Large Payload',
+        description: `${(bodySize / 1024 / 1024).toFixed(2)}MB response`,
+        suggestion: 'Paginate or filter fields.',
+        timestamp: new Date().toLocaleTimeString()
+      });
+      stats.largePayloads++;
+    }
+
+    apiMetrics.push({ url, time: Date.now() });
+    apiMetrics = apiMetrics.filter(m => Date.now() - m.time < 5000);
+    const same = apiMetrics.filter(m => m.url === url);
+    if (same.length > 5) {
+      newIssues.push({
+        id: Date.now() + Math.random(),
+        type: 'pattern',
+        severity: 'high',
+        title: 'Rapid Repeated Calls',
+        description: `${same.length} calls in 5s`,
+        suggestion: 'Possible loop. Add conditions.',
+        timestamp: new Date().toLocaleTimeString()
+      });
+    }
+
+    newIssues.forEach(addIssue);
+  }
+
+  function captureError(title, message) {
+    addIssue({
+      id: Date.now() + Math.random(),
+      type: 'error',
+      severity: 'high',
+      title,
+      description: message || 'Unknown error',
+      suggestion: 'Check browser console for details.',
+      timestamp: new Date().toLocaleTimeString()
+    });
+    stats.errors++;
+    updateStats();
+  }
+
+  // Toggle Monitoring
+  toggleBtn.onclick = () => {
+    monitoring = !monitoring;
+    toggleBtn.textContent = monitoring ? 'Stop Monitoring' : 'Start Monitoring';
+    toggleBtn.className = monitoring 
+      ? 'px-6 py-3 rounded-xl font-semibold transition-all hover:scale-105 bg-red-500 hover:bg-red-600'
+      : 'px-6 py-3 rounded-xl font-semibold transition-all hover:scale-105 bg-green-500 hover:bg-green-600';
+
+    if (monitoring) {
+      startMonitoring();
+      noIssues.querySelector('p').textContent = 'No issues detected - everything looks good!';
+    } else {
+      stopMonitoring();
+      noIssues.querySelector('p').textContent = 'Start monitoring to detect issues';
+    }
+  };
+
+  // Initial UI
+  updateStats();
+  updateIssuesUI();
+</script>
+
+</body>
+</html>
